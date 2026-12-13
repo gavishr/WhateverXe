@@ -14609,21 +14609,38 @@ bool XE::display13PanelAUX(void *controller,uint32_t brightness,unsigned action)
  IOLockUnlock(c.lock);if(bound)port->release();return ok;
 }
 uint32_t XE::display13PanelBrightness(void *controller,uint32_t brightness) {
- if(!display13PanelCapture(controller))return kIOReturnNotReady;
+ // Diagnostic receipt only: preserve the existing power/ownership checks,
+ // write order, return values and register-read count. No live MMIO from IORegistry.
+ // v1: sequence, request, flags, duty, readback, cached period, return code.
+ static uint32_t sequence {};
+ uint32_t record[]={1,__sync_add_and_fetch(&sequence,1),brightness,0,~0U,~0U,0,static_cast<uint32_t>(kIOReturnNotReady)};
+ const auto publish=[&](uint32_t result){
+  record[7]=result;
+  IORegistryEntry::getRegistryRoot()->setProperty("WEXLOQPanelBrightness",record,sizeof(record));
+  return result;
+ };
+ if(!display13PanelCapture(controller))return publish(kIOReturnNotReady);
+ record[3]|=1;
  auto &c=display13FBPower;
  if(c.panel.aux) {
+  record[3]|=2;
   IOLockLock(c.panelLock);const bool ok=display13PanelAUX(controller,brightness,0);
   if(ok)*reinterpret_cast<uint32_t *>(static_cast<uint8_t *>(controller)+0xE58)=brightness;
-  IOLockUnlock(c.panelLock);return ok?0:kIOReturnNotReady;
+  IOLockUnlock(c.panelLock);return publish(ok?0:kIOReturnNotReady);
  }
  IOLockLock(c.lock);Display13FBPanelIO io{c.map};bool ok=false;uint32_t duty=0;
- if(display13PanelTarget(controller) && c.panel.pwm.duty(brightness,duty) &&
+ record[6]=c.panel.pwm.period;
+ if(display13PanelTarget(controller) && (record[3]|=4) &&
+    c.panel.pwm.duty(brightness,duty) && (record[3]|=8) &&
     display13PanelPowerReference(true)) {
-  io.write(0xC8258,duty);ok=io.read(0xC8258)==duty;
-  if(ok)*reinterpret_cast<uint32_t *>(static_cast<uint8_t *>(controller)+0xE58)=brightness;
-  ok=display13PanelPowerReference(false) && ok;
+  record[3]|=16;record[4]=duty;
+  io.write(0xC8258,duty);record[5]=io.read(0xC8258);ok=record[5]==duty;
+  if(ok){record[3]|=32;*reinterpret_cast<uint32_t *>(static_cast<uint8_t *>(controller)+0xE58)=brightness;}
+  const bool released=display13PanelPowerReference(false);
+  if(released)record[3]|=64;
+  ok=released && ok;
  }
- IOLockUnlock(c.lock);return ok?0:kIOReturnNotReady;
+ IOLockUnlock(c.lock);return publish(ok?0:kIOReturnNotReady);
 }
 // Replace the native period write too: an AUX-only panel has no PWM period.
 void XE::display13PanelPWMPeriod(void *access) {

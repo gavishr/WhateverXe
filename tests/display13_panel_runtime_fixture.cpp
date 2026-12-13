@@ -35,6 +35,16 @@ unsigned portRefs=0;void *currentPort=nullptr;bool auxOwner=true;unsigned auxCal
 std::map<uint32_t,uint8_t> sink;
 struct OSObject {void retain(){++portRefs;}void release(){assert(portRefs);--portRefs;}};
 constexpr uint32_t kIOReturnNotReady=0xe00002d8;
+static uint32_t brightnessReceipt[8] {};
+struct IORegistryEntry {
+ static IORegistryEntry *getRegistryRoot(){static IORegistryEntry root;return &root;}
+ void setProperty(const char *key,const void *data,unsigned size){
+  assert(!strcmp(key,"WEXLOQPanelBrightness") && size==sizeof(brightnessReceipt));
+  assert(!display13FBPower.lock || !display13FBPower.lock->held);
+  assert(!display13FBPower.panelLock || !display13FBPower.panelLock->held);
+  memcpy(brightnessReceipt,data,size);
+ }
+};
 #define FunctionCast(f,p) reinterpret_cast<decltype(&f)>(p)
 using mach_vm_address_t=uintptr_t;
 void *IOSimpleLockAlloc(){assert(false);return nullptr;}
@@ -227,8 +237,12 @@ int main(int argc,char **argv) {
  for(unsigned brightness:{0U,1U,32768U,65535U}) {
   assert(!XE::display13PanelBrightness(f.ctl,brightness));
   assert(f.map.at(0xC8258)==uint64_t(120000)*brightness/65535);f.balanced();
+  assert(brightnessReceipt[0]==1 && brightnessReceipt[2]==brightness && brightnessReceipt[3]==125);
+  assert(brightnessReceipt[4]==f.map.at(0xC8258) && brightnessReceipt[5]==brightnessReceipt[4]);
+  assert(brightnessReceipt[6]==120000 && brightnessReceipt[7]==0);
  }
  assert(XE::display13PanelBrightness(f.ctl,65536)==kIOReturnNotReady);f.balanced();
+ assert(brightnessReceipt[2]==65536 && brightnessReceipt[3]==5 && brightnessReceipt[7]==kIOReturnNotReady);
  f.map.at(0xC8250)=0;XE::display13PanelPWMEnable(f.access);assert(f.map.at(0xC8250)==0xa0000000);f.balanced();
  // The actual adapter's write allowlist must not grant a second PPS owner.
  Display13FBPanelIO io{&f.map};io.write(0xC7204,0);assert(f.map.at(0xC7204)==0x67);
