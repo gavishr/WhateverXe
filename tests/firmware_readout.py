@@ -37,8 +37,8 @@ struct IOMemoryDescriptor {
   return new IOMemoryDescriptor{address==0x100000?&opregion:&externalVBT};}
  Map *map(unsigned){return mapAvailable?new Map{storage}:nullptr;}void release(){delete this;}
 };
-struct IOPCIDevice {unsigned reads=0,publications=0;uint32_t asls=0;uint64_t id=1;
- uint32_t configRead32(unsigned off){assert(off==0xfc);++reads;return asls;}
+struct IOPCIDevice {unsigned reads=0,subsystemReads=0,publications=0;uint32_t asls=0,subsystem=0;uint64_t id=1;
+ uint32_t configRead32(unsigned off){if(off==0x2c){++subsystemReads;return subsystem;}assert(off==0xfc);++reads;return asls;}
  uint64_t getRegistryEntryID(){return id;}
  std::map<std::string,OSData> properties;
  OSData *getProperty(const char *key){auto i=properties.find(key);return i==properties.end()?nullptr:&i->second;}
@@ -122,8 +122,37 @@ void automaticPanel(){
   IOPCIDevice foreign;foreign.id=2;x.xelpReadFirmware(&foreign);assert(!x.firmwarePorts.panel.valid);
  }
 }
+// Synthetic LOQ dual-LFP records; distinct LFP profiles ensure selection
+// uses the matching handle, not the last child record in firmware order.
+void loqPanel(){
+ for(bool external:{false,true})for(unsigned fault=0;fault<11;++fault){
+  PanelFixture::Input f;
+  PanelFixture::w16(f.vbt,64,251);
+  PanelFixture::w16(f.vbt,80,0x1806);
+  PanelFixture::w16(f.vbt,117,0x80);
+  PanelFixture::w16(f.vbt,119,0x1806);
+  f.vbt[133]=7;f.vbt[136]=0;f.vbt[142]=0x10;
+  f.vbt[f.options]=2;f.vbt[f.options+1]=3;
+  if(fault==4)PanelFixture::w16(f.vbt,117,0x81);
+  if(fault==5)f.vbt[142]=0x40;
+  if(fault==6)PanelFixture::w16(f.vbt,64,250);
+  if(fault==7)PanelFixture::w16(f.vbt,78,0x80);
+  if(fault==8)f.vbt[f.options]=16;
+  if(fault==9)PanelFixture::w16(f.vbt,80,0x78c6);
+  f.finish();opregion=f.op;externalVBT=f.vbt;
+  if(external){opregion[23]=2;PanelFixture::w32(opregion,0x58,0x14);PanelFixture::w32(opregion,0x3ba,0x200000);PanelFixture::w32(opregion,0x3c2,externalVBT.size());memset(opregion.data()+0x400,0,externalVBT.size());}
+  XE x;IOPCIDevice pci;pci.asls=0x100000;pci.subsystem=fault==1?0x3c9117aa:0x3c9017aa;
+  x.xeProfile=XELP::identify(fault==2?0x46a68086:0x46a38086,fault==3?13:12,fault==10?0x9a498086:(fault==2?0x46a68086:0x46a38086));
+  x.xelpReadFirmware(&pci);
+  const auto &v=x.firmwarePorts;assert(v.valid() && v.present==3);
+  assert(v.panel.valid==(fault==0));
+  const auto wiring=XELP::VBT::display13Fixed(v,0x7b,x.xeProfile.family);
+  assert(wiring.panel==(fault==0?1U:0U));
+  if(!fault)assert(v.panel.type==2 && v.panel.ddi==0 && v.panel.pwmHz==202 && v.port[1].internal());
+ }
+}
 int main(int argc,char **argv){
- snapshotLifetime();automaticPanel();
+ snapshotLifetime();automaticPanel();loqPanel();
 
  for(unsigned kind=0;kind<5;++kind){XE x;IOPCIDevice pci;
   x.xeProfile=kind==0?XELP::identify(0x46a68086,12,0x9a498086):kind==1?XELP::identify(0x46a68086,12):kind==2?XELP::identify(0x9a498086,1):kind==3?XELP::identify(0x46d18086,0):XELP::identify(0x4c8a8086,0);
@@ -156,5 +185,5 @@ with tempfile.TemporaryDirectory(prefix='firmware-readout-') as d:
   (p/'fault.cpp').write_text(code.replace(before,after,1))
   subprocess.run(['clang++','-std=c++17','-O1','-I'+str(r/'WhateverXe'),'-I'+str(r/'tests'),str(p/'fault.cpp'),'-o',str(p/'fault')],check=True)
   result=subprocess.run([str(p/'fault')],capture_output=True,text=True)
-  assert result.returncode!=0 and 'Assertion failed:' in result.stderr,(name,result.returncode,result.stderr)
+  assert result.returncode!=0 and ('Assertion failed:' in result.stderr or 'Assertion `' in result.stderr),(name,result.returncode,result.stderr)
   print('PASS rejected semantic fault:',name)

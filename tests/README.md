@@ -442,3 +442,10 @@ boundary. The existing Display13 PWM branch also makes no AUX calls and preserve
 the modeled sink. `profile_admission` and `framebuffer_common[_native]` separately
 protect Display12 backend selection and installation dispatch; their combination
 is not a full kernel startup replay.
+
+Local LOQ dual-LFP experiment: `firmware_readout.py` additionally exercises the
+production acquisition path for both inline and external VBT using two distinct
+LFP profiles. The exact physical PCI identity, revision, subsystem, VBT version,
+child handles and AUX routing must match before LFP1 is selected; all other
+ambiguous cases retain rejection. The synthetic fixture does not validate live
+link training, hardware power ownership, or graphics acceleration.

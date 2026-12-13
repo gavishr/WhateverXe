@@ -143,7 +143,7 @@ inline bool samePanelFacts(const Ports::Panel &a,const Ports::Panel &b) {
 }
 // Optional panel facts must never weaken General Definitions admission or
 // make an unrelated malformed firmware tail reject usable connector facts.
-inline void panelFacts(const uint8_t *b,size_t header,size_t size,Ports &ports,const uint8_t *identity,uint16_t handle) {
+inline void panelFacts(const uint8_t *b,size_t header,size_t size,Ports &ports,const uint8_t *identity,uint16_t handle,bool primaryLFP1=false) {
     const uint8_t *options=nullptr,*edp=nullptr,*power=nullptr,*backlight=nullptr;
     size_t optionsSize=0,edpSize=0,powerSize=0,backlightSize=0,ptrSize=0,dataSize=0;
     const uint8_t *ptr=nullptr,*data=nullptr;bool identityDuplicate=false;
@@ -170,7 +170,10 @@ inline void panelFacts(const uint8_t *b,size_t header,size_t size,Ports &ports,c
     unsigned internal=PortCount;
     for(unsigned d=0;d<PortCount;++d)if((ports.present&(1U<<d)) &&
         ports.port[d].internal() && ports.port[d].dp()) {
-        if(internal!=PortCount)return; // no guessed panel/connector association
+        if(internal!=PortCount) {
+            if(primaryLFP1 && internal==0 && d==1)continue;
+            return; // no guessed panel/connector association
+        }
         internal=d;
     }
     if(internal==PortCount)return;
@@ -214,7 +217,7 @@ inline uint32_t ddi(Family family,uint32_t dvo) {
     }
     return PortCount;
 }
-inline Ports parse(const void *data,size_t length,Family family,const uint8_t *identity=nullptr) {
+inline Ports parse(const void *data,size_t length,Family family,const uint8_t *identity=nullptr,bool loqPrimaryLFP1=false) {
     Ports r;
     if(!data || !length)return r;
     if(displayAdapter(family)==DisplayAdapter::Unknown){r.status=Status::Platform;return r;}
@@ -269,7 +272,21 @@ inline Ports parse(const void *data,size_t length,Family family,const uint8_t *i
         r.present|=1U<<d;
         if(!q.fixedTMDS())r.ambiguous|=1U<<d;
     }
-    r.status=Status::Valid;panelFacts(b,bh,bs,r,identity,panelHandle);return r;
+    // Experimental board-specific association: the captured LOQ 15IRH8
+    // firmware advertises LFP1/A and LFP2/B while GOP scans out on A.
+    // Keep both connector records and all downstream admission checks.
+    unsigned internalMask=0;
+    for(unsigned d=0;d<PortCount;++d)if((r.present&(1U<<d)) &&
+        r.port[d].internal() && r.port[d].dp())internalMask|=1U<<d;
+    const bool primaryLFP1=loqPrimaryLFP1 && family==Family::AlderLakeP &&
+        r.version==251 && internalMask==3 && records[0] && records[1] &&
+        u16(records[0])==0x0008 && u16(records[1])==0x0080 &&
+        r.port[0].type==0x1806 && r.port[1].type==0x1806 &&
+        r.port[0].dvo==10 && r.port[1].dvo==7 &&
+        r.port[0].aux==0x40 && r.port[1].aux==0x10;
+    r.status=Status::Valid;
+    panelFacts(b,bh,bs,r,identity,primaryLFP1?0x0008:panelHandle,primaryLFP1);
+    return r;
 }
 // OpRegion acquisition descriptor, kept pure for malformed/overflow testing.
 struct Region {uint64_t address {};uint32_t bytes {},inlineBytes {};bool valid {};};

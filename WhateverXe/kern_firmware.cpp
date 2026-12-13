@@ -23,6 +23,11 @@ void XE::captureFirmware(IOPCIDevice *pci,const XELP::Profile &profile) {
     const auto owner=pci->getRegistryEntryID();
     if(owner && firmwareOwnerID==owner && firmwareFamily==profile.family && firmwarePorts.valid())return;
     firmwarePorts={};firmwareOwnerID=0;
+    // Use physical identity, not injected PCI properties. This experiment
+    // is limited to the observed Lenovo subsystem and native device selection.
+    const bool loqPrimaryLFP1=profile.identity==0x46A38086U &&
+        profile.effectiveIdentity==profile.identity && profile.revision==0x0CU &&
+        pci->configRead32(0x2C)==0x3C9017AAU;
     const uint32_t asls=pci->configRead32(0xFC);
     uint32_t source=0;
     if(asls && asls<=0xFFFFE000U) {
@@ -41,14 +46,14 @@ void XE::captureFirmware(IOPCIDevice *pci,const XELP::Profile &profile) {
                     auto vbtMap=vbtMemory ? vbtMemory->map(kIOMapReadOnly) : nullptr;
                     if(vbtMap && vbtMap->getVirtualAddress() && vbtMap->getLength()>=region.bytes) {
                         const auto data=reinterpret_cast<const void *>(vbtMap->getVirtualAddress());
-                        firmwarePorts=XELP::VBT::parse(data,region.bytes,profile.family,identity);
+                        firmwarePorts=XELP::VBT::parse(data,region.bytes,profile.family,identity,loqPrimaryLFP1);
                         if(firmwarePorts.valid()){source=2;publishBytes(pci,"TGLVBT",data,firmwarePorts.bytes);}
                     }
                     if(vbtMap)vbtMap->release();
                     if(vbtMemory)vbtMemory->release();
                 }
                 if(!firmwarePorts.valid()) {
-                    const auto embedded=XELP::VBT::parse(bytes+0x400,region.inlineBytes,profile.family,identity);
+                    const auto embedded=XELP::VBT::parse(bytes+0x400,region.inlineBytes,profile.family,identity,loqPrimaryLFP1);
                     if(embedded.valid()) {
                         firmwarePorts=embedded;source=1;
                         publishBytes(pci,"TGLVBT",bytes+0x400,firmwarePorts.bytes);
