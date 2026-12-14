@@ -3997,63 +3997,6 @@ extern "C" __attribute__((naked, used)) void tglGuCDMAWriteBridge() {
 		"jmpq *_tglGuCDMAWriteResume(%rip)\n");
 }
 
-void XE::init() {
-    callbackXE = this;
-    // Register notifications before Lilu closes registration. Actual family
-    // selection waits for published PCI config space in processKernel.
-    lilu.onKextLoadForce(&kextAppleIntelTGLCompat);
-    lilu.onKextLoadForce(&kextIntelTGL);
-    lilu.onKextLoadForce(&kextIntelTGLFb);
-}
-
-void XE::selectProfile(const XELP::Profile &profile) {
-    xeProfile=profile;
-    tglGT2Detected=profile.admitted() && !profile.overridden() && XELP::tigerLakeGT2Device(profile.identity);
-    display12SmallGTDetected=profile.admitted() && XELP::display12SmallGT(profile.gt);
-    adlsDisplaySelected=profile.admitted() && XELP::displayAdapter(profile.family)==XELP::DisplayAdapter::ADLS;
-    adlnNativeRCSProfileRequested=false;
-    adlnRequested=profile.admitted() && profile.family==XELP::Family::AlderLakeN &&
-        profile.display==XELP::Display::XeLPD && profile.gt==XELP::GT::ADLNSmall;
-    modDVMTCalcFix.available=profile.displayAdmitted();
-    const bool nativeOS=XELP::kernelOS(version)!=XELP::OS::Unknown && XELP::kernelOS(version)!=XELP::OS::Donor;
-    adlpDisplaySelected=profile.mobileDisplay13() && nativeOS;
-    // Preserve the accepted Display13/TC handoff when enabling Render.
-    // noaccel still selects the exact FB-only rejection path.
-    adlpRenderRequested=adlpDisplaySelected && !checkKernelArgument("-wex-noaccel");
-    adlnRequested=adlnRequested || adlpRenderRequested;
-    adlnDetected=adlnRequested;
-    display13FramebufferRequested=profile.displayAdmitted() && profile.display==XELP::Display::XeLPD &&
-        (XELP::displayAdapter(profile.family)==XELP::DisplayAdapter::ADLN || adlpDisplaySelected) && nativeOS;
-    display13TraceEnabled=display13FramebufferRequested && checkKernelArgument("-wex-display13-trace");
-    display13Offline=display13FramebufferRequested && checkKernelArgument("-wex-display13-offline");
-    if(display13FramebufferRequested)currentFramebuffer=&kextIntelTGLFb;
-    if(adlpDisplaySelected && !adlpRenderRequested) {
-        tglRequested=tglAcceleratorRequested=false;currentGraphics=&kextIntelTGL;return;
-    }
-    if(adlnRequested) {
-        adlnKernelReady=nativeOS;
-        adlnNativeRequested=adlnKernelReady;
-        adlnNativeRCSProfileRequested=adlnNativeRequested && !checkKernelArgument("-wex-adln-kernel-ctx");
-        if(adlnNativeRequested) {
-            tglRequested=true;tglAcceleratorRequested=!checkKernelArgument("-wex-noaccel");
-            currentGraphics=&kextIntelTGL;
-        }
-        return;
-    }
-    tglRequested=profile.admitted() && (XELP::displayAdapter(profile.family)==XELP::DisplayAdapter::TGL ||
-        (adlsDisplaySelected && XELP::hostOS(XELP::kernelOS(version)))) &&
-        !checkKernelArgument("-wex-tgl-off");
-    tglInactivePorts=tglPG1Poll=tglClockOrderRequested=tglTrainingLeaseRequested=tglRequested;
-    tglProgramEnabled=!checkKernelArgument("-wex-tgl-prog-off");
-    tglAcceleratorRequested=tglRequested && !checkKernelArgument("-wex-noaccel");
-    if(tglRequested) {
-        if(XELP::kernelOS(version)==XELP::OS::Unknown) {
-            tglRequested=tglAcceleratorRequested=false;return;
-        }
-        currentGraphics=&kextIntelTGL;currentFramebuffer=&kextIntelTGLFb;
-    }
-}
-
 // One-shot, opt-in read-only ACPI probe. Run on a separate kernel thread,
 // not from the framebuffer callback or while holding GPU power locks.
 static thread_call_t loqECProbeCall {};
@@ -4130,6 +4073,64 @@ static void loqECProbeSchedule(IOPCIDevice *pci) {
  clock_interval_to_deadline(30000,kMillisecondScale,&deadline);
  thread_call_enter_delayed(loqECProbeCall,deadline);
 }
+
+void XE::init() {
+    callbackXE = this;
+    // Register notifications before Lilu closes registration. Actual family
+    // selection waits for published PCI config space in processKernel.
+    lilu.onKextLoadForce(&kextAppleIntelTGLCompat);
+    lilu.onKextLoadForce(&kextIntelTGL);
+    lilu.onKextLoadForce(&kextIntelTGLFb);
+}
+
+void XE::selectProfile(const XELP::Profile &profile) {
+    xeProfile=profile;
+    tglGT2Detected=profile.admitted() && !profile.overridden() && XELP::tigerLakeGT2Device(profile.identity);
+    display12SmallGTDetected=profile.admitted() && XELP::display12SmallGT(profile.gt);
+    adlsDisplaySelected=profile.admitted() && XELP::displayAdapter(profile.family)==XELP::DisplayAdapter::ADLS;
+    adlnNativeRCSProfileRequested=false;
+    adlnRequested=profile.admitted() && profile.family==XELP::Family::AlderLakeN &&
+        profile.display==XELP::Display::XeLPD && profile.gt==XELP::GT::ADLNSmall;
+    modDVMTCalcFix.available=profile.displayAdmitted();
+    const bool nativeOS=XELP::kernelOS(version)!=XELP::OS::Unknown && XELP::kernelOS(version)!=XELP::OS::Donor;
+    adlpDisplaySelected=profile.mobileDisplay13() && nativeOS;
+    // Preserve the accepted Display13/TC handoff when enabling Render.
+    // noaccel still selects the exact FB-only rejection path.
+    adlpRenderRequested=adlpDisplaySelected && !checkKernelArgument("-wex-noaccel");
+    adlnRequested=adlnRequested || adlpRenderRequested;
+    adlnDetected=adlnRequested;
+    display13FramebufferRequested=profile.displayAdmitted() && profile.display==XELP::Display::XeLPD &&
+        (XELP::displayAdapter(profile.family)==XELP::DisplayAdapter::ADLN || adlpDisplaySelected) && nativeOS;
+    display13TraceEnabled=display13FramebufferRequested && checkKernelArgument("-wex-display13-trace");
+    display13Offline=display13FramebufferRequested && checkKernelArgument("-wex-display13-offline");
+    if(display13FramebufferRequested)currentFramebuffer=&kextIntelTGLFb;
+    if(adlpDisplaySelected && !adlpRenderRequested) {
+        tglRequested=tglAcceleratorRequested=false;currentGraphics=&kextIntelTGL;return;
+    }
+    if(adlnRequested) {
+        adlnKernelReady=nativeOS;
+        adlnNativeRequested=adlnKernelReady;
+        adlnNativeRCSProfileRequested=adlnNativeRequested && !checkKernelArgument("-wex-adln-kernel-ctx");
+        if(adlnNativeRequested) {
+            tglRequested=true;tglAcceleratorRequested=!checkKernelArgument("-wex-noaccel");
+            currentGraphics=&kextIntelTGL;
+        }
+        return;
+    }
+    tglRequested=profile.admitted() && (XELP::displayAdapter(profile.family)==XELP::DisplayAdapter::TGL ||
+        (adlsDisplaySelected && XELP::hostOS(XELP::kernelOS(version)))) &&
+        !checkKernelArgument("-wex-tgl-off");
+    tglInactivePorts=tglPG1Poll=tglClockOrderRequested=tglTrainingLeaseRequested=tglRequested;
+    tglProgramEnabled=!checkKernelArgument("-wex-tgl-prog-off");
+    tglAcceleratorRequested=tglRequested && !checkKernelArgument("-wex-noaccel");
+    if(tglRequested) {
+        if(XELP::kernelOS(version)==XELP::OS::Unknown) {
+            tglRequested=tglAcceleratorRequested=false;return;
+        }
+        currentGraphics=&kextIntelTGL;currentFramebuffer=&kextIntelTGLFb;
+    }
+}
+
 void XE::deinit() {
  if(loqECProbeCall) {
   thread_call_cancel_wait(loqECProbeCall);
