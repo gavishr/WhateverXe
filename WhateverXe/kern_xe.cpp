@@ -4000,7 +4000,7 @@ extern "C" __attribute__((naked, used)) void tglGuCDMAWriteBridge() {
 // One-shot, opt-in read-only ACPI probe. Run on a separate kernel thread,
 // not from the framebuffer callback or while holding GPU power locks.
 static thread_call_t loqECProbeCall {};
-static void loqECPublish(const uint32_t (&r)[15]) {
+static void loqECPublish(uint32_t (&r)[15]) {
  IORegistryEntry::getRegistryRoot()->setProperty("WEXLOQECProbe",r,sizeof(r));
 }
 static void loqECRead(IOACPIPlatformDevice *awmi, LOQECProbe::Query q,
