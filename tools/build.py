@@ -41,6 +41,7 @@ def main():
   info=dict(CFBundleIdentifier=ident,CFBundleExecutable=name,CFBundleName=name,CFBundlePackageType='KEXT',CFBundleVersion=version,CFBundleShortVersionString=version,OSBundleCompatibleVersion=version,OSBundleRequired='Root',OSBundleLibraries=libs)
   if name=='WhateverXe':
    libs['as.vit9696.Lilu']='1.2.0'
+   libs['com.apple.iokit.IOACPIFamily']='1.4'
    info['IOKitPersonalities']={ident:dict(CFBundleIdentifier=ident,IOClass=name,IOMatchCategory=name,IOProviderClass='IOResources',IOResourceMatch='IOKit')}
   else:
    # This is the oldest compatible provider ABI, not the release version.

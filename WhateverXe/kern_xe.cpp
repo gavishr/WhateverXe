@@ -131,6 +131,9 @@ void endTGLBootMode(void *path) {
 #include <Headers/kern_iokit.hpp>
 
 #include <IOKit/pci/IOPCIDevice.h>
+#include <IOKit/acpi/IOACPIPlatformDevice.h>
+#include <libkern/c++/OSNumber.h>
+#include "kern_loq_ec_probe.hpp"
 #include <IOKit/IOMemoryDescriptor.h>
 #include <IOKit/IOMapper.h>
 #include <IOKit/IOSubMemoryDescriptor.h>
@@ -4051,7 +4054,88 @@ void XE::selectProfile(const XELP::Profile &profile) {
     }
 }
 
-void XE::deinit() {}
+// One-shot, opt-in read-only ACPI probe. Run on a separate kernel thread,
+// not from the framebuffer callback or while holding GPU power locks.
+static thread_call_t loqECProbeCall {};
+static void loqECPublish(const uint32_t (&r)[15]) {
+ IORegistryEntry::getRegistryRoot()->setProperty("WEXLOQECProbe",r,sizeof(r));
+}
+static void loqECRead(IOACPIPlatformDevice *awmi, LOQECProbe::Query q,
+                      uint32_t &status,uint32_t &type,uint32_t &value) {
+ LOQECProbe::Request request {};
+ if(!LOQECProbe::request(q,request)) {status=kIOReturnBadArgument;return;}
+ OSObject *args[]={OSNumber::withNumber(0ULL,32),
+                   OSNumber::withNumber(static_cast<unsigned long long>(request.method),32),
+                   OSData::withBytes(request.words,sizeof(request.words))};
+ OSObject *out=nullptr;
+ if(args[0] && args[1] && args[2]) {
+  status=awmi->evaluateObject("WMAA",&out,args,3);
+  if(status==kIOReturnSuccess) {
+   if(auto number=OSDynamicCast(OSNumber,out)) {
+    type=1;
+    const auto raw=number->unsigned64BitValue();
+    if(raw<=UINT32_MAX)value=static_cast<uint32_t>(raw);
+    else status=kIOReturnBadArgument;
+   } else if(auto data=OSDynamicCast(OSData,out)) {
+    type=2;
+    // Record the standard WMI buffer shape without assuming that arbitrary
+    // returned bytes are a valid level. The observed LOQ AML returns integers.
+    if(data->getLength()==24) {
+     uint32_t words[6]{};memcpy(words,data->getBytesNoCopy(),sizeof(words));
+     value=words[2];
+    } else status=kIOReturnBadArgument;
+   } else {type=3;status=kIOReturnBadArgument;}
+  }
+ } else status=kIOReturnNoMemory;
+ if(out)out->release();
+ for(auto arg:args)if(arg)arg->release();
+}
+static void loqECProbeWorker(thread_call_param_t,thread_call_param_t) {
+ // schema, stage, WDG status, WDG match, three (status,type,value) triples,
+ // qualification, reserved. 0xffffffff means not sampled.
+ uint32_t r[15]={1,2,~0U,0,~0U,0,~0U,~0U,0,~0U,~0U,0,~0U,0,0};
+ loqECPublish(r);
+ auto entry=IORegistryEntry::fromPath("IOACPIPlane:/_SB/PC00/AWMI");
+ auto awmi=OSDynamicCast(IOACPIPlatformDevice,entry);
+ if(awmi) {
+  r[1]=3;OSObject *wdg=nullptr;
+  r[2]=awmi->evaluateObject("_WDG",&wdg);
+  auto data=OSDynamicCast(OSData,wdg);
+  if(r[2]==kIOReturnSuccess && data)
+   r[3]=LOQECProbe::matchesWDG(static_cast<const uint8_t *>(data->getBytesNoCopy()),data->getLength());
+  if(wdg)wdg->release();
+  if(r[3]) {
+   r[1]=4;loqECPublish(r);
+   loqECRead(awmi,LOQECProbe::Query::Source,r[4],r[5],r[6]);loqECPublish(r);
+   loqECRead(awmi,LOQECProbe::Query::Maximum,r[7],r[8],r[9]);loqECPublish(r);
+   loqECRead(awmi,LOQECProbe::Query::Current,r[10],r[11],r[12]);
+   r[13]=r[4]==0 && r[7]==0 && r[10]==0 && r[5]==1 && r[8]==1 && r[11]==1 &&
+       LOQECProbe::qualified(r[6],r[9],r[12]);
+   r[1]=5;
+  }
+ }
+ if(entry)entry->release();
+ loqECPublish(r);
+}
+static void loqECProbeSchedule(IOPCIDevice *pci) {
+ if(loqECProbeCall || !pci || !checkKernelArgument("-wex-loq-ec-probe") ||
+    pci->configRead32(0)!=0x46A38086U ||
+    (pci->configRead32(8)&0xFFU)!=0x0CU || pci->configRead32(0x2C)!=0x3C9017AAU)return;
+ uint32_t r[15]={1,1,~0U,0,~0U,0,~0U,~0U,0,~0U,~0U,0,~0U,0,0};
+ loqECProbeCall=thread_call_allocate_with_options(loqECProbeWorker,nullptr,
+    THREAD_CALL_PRIORITY_KERNEL,THREAD_CALL_OPTIONS_ONCE);
+ if(!loqECProbeCall){r[1]=6;loqECPublish(r);return;}
+ loqECPublish(r);
+ uint64_t deadline=0;
+ clock_interval_to_deadline(30000,kMillisecondScale,&deadline);
+ thread_call_enter_delayed(loqECProbeCall,deadline);
+}
+void XE::deinit() {
+ if(loqECProbeCall) {
+  thread_call_cancel_wait(loqECProbeCall);
+  thread_call_free(loqECProbeCall);loqECProbeCall=nullptr;
+ }
+}
 
 Display13OutputWiring XE::display13BoardWiring(IOService *provider) {
     auto property=provider->getProperty("xelp-hdmi-wiring");
@@ -4522,6 +4606,7 @@ void XE::processKernel(KernelPatcher &patcher, DeviceInfo *info) {
 	// This must precede tglLoadHDMIWiring, tglPrepareMMIOUC and TGL FIA reads.
 	auto physicalGPU = OSDynamicCast(IOPCIDevice, info->videoBuiltin);
 	selectProfile(XELP::deviceProfile(physicalGPU));
+    loqECProbeSchedule(physicalGPU);
     // ADLP_LOAD_ONLY_KERNEL: do not enter TGL MMIO/FIA, bootstrap or VM setup.
     const auto physicalEntry=XELP::deviceEntry(xeProfile.identity);
     adlpLoadOnly=physicalEntry && xeProfile.mobileDisplay13() &&
