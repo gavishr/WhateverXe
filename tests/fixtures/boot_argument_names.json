@@ -151,5 +151,7 @@
   "-wex-dsi-hdmi-test": [],
   "-wex-dsi-power-test": [],
   "-wex-no-edp": [],
-  "-wex-loq-ec-probe": []
+  "-wex-loq-ec-probe": [],
+  "-wex-loq-ec-write-test": [],
+  "-wex-loq-ec-restore-test": []
 }

@@ -3997,16 +3997,14 @@ extern "C" __attribute__((naked, used)) void tglGuCDMAWriteBridge() {
 		"jmpq *_tglGuCDMAWriteResume(%rip)\n");
 }
 
-// One-shot, opt-in read-only ACPI probe. Run on a separate kernel thread,
+// One-shot, opt-in ACPI probe and bounded write test. Run on a separate kernel thread,
 // not from the framebuffer callback or while holding GPU power locks.
 static thread_call_t loqECProbeCall {};
 static void loqECPublish(uint32_t (&r)[15]) {
  IORegistryEntry::getRegistryRoot()->setProperty("WEXLOQECProbe",r,sizeof(r));
 }
-static void loqECRead(IOACPIPlatformDevice *awmi, LOQECProbe::Query q,
-                      uint32_t &status,uint32_t &type,uint32_t &value) {
- LOQECProbe::Request request {};
- if(!LOQECProbe::request(q,request)) {status=kIOReturnBadArgument;return;}
+static void loqECInvoke(IOACPIPlatformDevice *awmi, LOQECProbe::Request &request,
+                        uint32_t &status,uint32_t &type,uint32_t &value) {
  OSObject *args[]={OSNumber::withNumber(0ULL,32),
                    OSNumber::withNumber(static_cast<unsigned long long>(request.method),32),
                    OSData::withBytes(request.words,sizeof(request.words))};
@@ -4033,6 +4031,30 @@ static void loqECRead(IOACPIPlatformDevice *awmi, LOQECProbe::Query q,
  if(out)out->release();
  for(auto arg:args)if(arg)arg->release();
 }
+static void loqECRead(IOACPIPlatformDevice *awmi, LOQECProbe::Query q,
+                      uint32_t &status,uint32_t &type,uint32_t &value) {
+ LOQECProbe::Request request {};
+ if(!LOQECProbe::request(q,request)) {status=kIOReturnBadArgument;return;}
+ loqECInvoke(awmi,request,status,type,value);
+}
+static void loqECWriteTest(IOACPIPlatformDevice *awmi,const uint32_t (&probe)[15]) {
+ const auto mode=LOQECProbe::testMode(checkKernelArgument("-wex-loq-ec-write-test"),
+                                    checkKernelArgument("-wex-loq-ec-restore-test"));
+ if(!mode)return;
+ // schema, mode, qualification, initial, target, write (status,type,value),
+ // readback (status,type,value), verification. Unattempted fields are ~0U.
+ uint32_t r[12]={1,mode,probe[13],probe[12],~0U,~0U,0,~0U,~0U,0,~0U,0};
+ const auto publish=[&](){IORegistryEntry::getRegistryRoot()->setProperty("WEXLOQECWriteTest",r,sizeof(r));};
+ LOQECProbe::Request request {};
+ if(awmi && LOQECProbe::testRequest(mode,probe[13]==1,probe[12],request)) {
+  r[4]=request.words[1];publish();
+  loqECInvoke(awmi,request,r[5],r[6],r[7]);
+  // Always read back, even on an error: firmware may have changed the level.
+  loqECRead(awmi,LOQECProbe::Query::Current,r[8],r[9],r[10]);
+  r[11]=LOQECProbe::testVerified(r[4],r[5],r[6],r[7],r[8],r[9],r[10]);
+ }
+ publish();
+}
 static void loqECProbeWorker(thread_call_param_t,thread_call_param_t) {
  // schema, stage, WDG status, WDG match, three (status,type,value) triples,
  // qualification, reserved. 0xffffffff means not sampled.
@@ -4057,8 +4079,9 @@ static void loqECProbeWorker(thread_call_param_t,thread_call_param_t) {
    r[1]=5;
   }
  }
- if(entry)entry->release();
  loqECPublish(r);
+ loqECWriteTest(awmi,r);
+ if(entry)entry->release();
 }
 static void loqECProbeSchedule(IOPCIDevice *pci) {
  if(loqECProbeCall || !pci || !checkKernelArgument("-wex-loq-ec-probe") ||
